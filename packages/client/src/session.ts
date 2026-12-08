@@ -24,6 +24,9 @@ function execFileWithInput(
 
 const KEYCHAIN_SERVICE = 'com.tablation.cli';
 
+/** Message shared by every platform's headless/unavailable-backend fallback. */
+const FALLBACK_HINT = 'Set TABLATION_API_KEY instead of running `login`.';
+
 export interface StoredSession {
   apiKey: string;
   workspaceId: string;
@@ -79,6 +82,31 @@ export function stringifyAscii(value: unknown): string {
   );
 }
 
+/** `security -i` reads each command into a 4096-byte buffer; stay clear of it. */
+const SECURITY_MAX_LINE_BYTES = 4000;
+
+/**
+ * One command line for `security -i`, which reads it from stdin so that a
+ * secret argument is neither in the process list nor in the error Node builds
+ * from the command line. Every argument is double-quoted and escaped.
+ *
+ * Two inputs are refused rather than sent: a line break would start a second
+ * command, and an over-long line is not rejected by `security` but cut off,
+ * storing a truncated value and running the remainder as another command.
+ */
+function securityCommandLine(args: string[]): string {
+  if (args.some((arg) => /[\r\n\0]/.test(arg))) {
+    throw new Error('A keychain value cannot contain a line break or NUL.');
+  }
+  const line = `${args.map((arg) => `"${arg.replace(/["\\]/g, '\\$&')}"`).join(' ')}\n`;
+  if (Buffer.byteLength(line) > SECURITY_MAX_LINE_BYTES) {
+    throw new Error(
+      `The session is too long for the macOS keychain. ${FALLBACK_HINT}`,
+    );
+  }
+  return line;
+}
+
 class DarwinKeychainSessionStore implements SessionStore {
   async get(
     host: string,
@@ -107,16 +135,20 @@ class DarwinKeychainSessionStore implements SessionStore {
   ): Promise<void> {
     // -U makes a re-login idempotent (update in place) instead of erroring
     // on a duplicate account.
-    await execFileAsync('security', [
-      'add-generic-password',
-      '-U',
-      '-s',
-      KEYCHAIN_SERVICE,
-      '-a',
-      account(host, workspaceSlug),
-      '-w',
-      stringifyAscii(session),
-    ]);
+    await execFileWithInput(
+      'security',
+      ['-i'],
+      securityCommandLine([
+        'add-generic-password',
+        '-U',
+        '-s',
+        KEYCHAIN_SERVICE,
+        '-a',
+        account(host, workspaceSlug),
+        '-w',
+        stringifyAscii(session),
+      ]),
+    );
   }
 
   async clear(host: string, workspaceSlug: string): Promise<void> {
@@ -133,9 +165,6 @@ class DarwinKeychainSessionStore implements SessionStore {
     }
   }
 }
-
-/** Message shared by every platform's headless/unavailable-backend fallback. */
-const FALLBACK_HINT = 'Set TABLATION_API_KEY instead of running `login`.';
 
 /**
  * `secret-tool store`/`lookup`/`clear` (libsecret) exit non-zero both when
