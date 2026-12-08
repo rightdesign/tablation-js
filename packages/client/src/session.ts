@@ -249,33 +249,46 @@ class LinuxSecretToolSessionStore implements SessionStore {
 }
 
 /**
- * `cmdkey /pass:` truncates silently past roughly a hundred characters —
- * an old console input-buffer limit, not a Credential Manager one — so a
- * session (well over that once JSON-encoded) has to be split across
- * several generic credentials and reassembled on read. `cmdkey` itself
- * can't read a password back (it's SSO-only, by design), so `get` shells
- * out to `powershell.exe` — present on every Windows install — to call
- * `CredRead` via inline P/Invoke. That keeps this shelling out to
- * platform-bundled executables rather than linking a native module,
- * matching the macOS/Linux backends.
+ * Windows Credential Manager, through `powershell.exe` (present on every
+ * Windows install) calling `CredRead`/`CredWrite`/`CredDelete` by inline
+ * P/Invoke, so nothing links a native module, matching the macOS/Linux
+ * backends.
+ *
+ * The request, including the session on a write, goes to the script as JSON on
+ * stdin. It is never a command-line argument: that would put the API key in the
+ * process list and in the error Node builds from the command line. (`cmdkey`
+ * only takes a password as an argument.) Arguments after `-Command <script>`
+ * would not reach the script anyway; PowerShell appends them to its text.
+ *
+ * A session is stored as numbered generic credentials `...#0`, `...#1`, and so
+ * on, because one credential blob holds at most 2560 bytes and because earlier
+ * releases wrote 100-character chunks, which still read back this way.
  */
-const WINDOWS_CHUNK_SIZE = 100;
+const WINDOWS_CHUNK_SIZE = 1000;
 const WINDOWS_MAX_CHUNKS = 64;
 
-function windowsTarget(host: string, workspaceSlug: string, index: number): string {
-  return `${KEYCHAIN_SERVICE}:${account(host, workspaceSlug)}#${index}`;
-}
-
-const CRED_READ_PS_SCRIPT = `
-param([string]$Target)
+/**
+ * `read` answers `NOTFOUND` or `OK:<base64 of the joined blobs>`. `replace`
+ * writes the given chunks, then deletes any higher-numbered leftovers (all of
+ * them when there are no chunks), and answers `OK:`. Failures answer
+ * `ERROR:<reason>`; the reason is a Win32 code or a fixed word, never an
+ * exception message, which could quote the request.
+ */
+const CRED_PS_SCRIPT = `
+$ErrorActionPreference = 'Stop'
+try {
 Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
 public class TablationCred {
-  [DllImport("advapi32.dll", SetLastError=true, CharSet=CharSet.Unicode)]
+  [DllImport("advapi32.dll", EntryPoint="CredReadW", SetLastError=true, CharSet=CharSet.Unicode)]
   public static extern bool CredRead(string target, int type, int flags, out IntPtr credentialPtr);
-  [DllImport("advapi32.dll", SetLastError=true)]
-  public static extern bool CredFree(IntPtr cred);
+  [DllImport("advapi32.dll", EntryPoint="CredWriteW", SetLastError=true, CharSet=CharSet.Unicode)]
+  public static extern bool CredWrite(ref CREDENTIAL credential, int flags);
+  [DllImport("advapi32.dll", EntryPoint="CredDeleteW", SetLastError=true, CharSet=CharSet.Unicode)]
+  public static extern bool CredDelete(string target, int type, int flags);
+  [DllImport("advapi32.dll")]
+  public static extern void CredFree(IntPtr cred);
   [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
   public struct CREDENTIAL {
     public int Flags;
@@ -293,36 +306,80 @@ public class TablationCred {
   }
 }
 "@
-$ptr = [IntPtr]::Zero
-$ok = [TablationCred]::CredRead($Target, 1, 0, [ref]$ptr)
-if (-not $ok) {
-  $code = [System.Runtime.InteropServices.Marshal]::GetLastWin32Error()
-  if ($code -eq 1168) { Write-Output "NOTFOUND"; exit 0 }
-  Write-Output "ERROR:$code"; exit 0
+$marshal = [System.Runtime.InteropServices.Marshal]
+$request = [Console]::In.ReadToEnd() | ConvertFrom-Json
+$generic = 1
+$localMachine = 2
+$notFound = 1168
+$blobs = New-Object System.IO.MemoryStream
+$found = $false
+$chunks = @($request.chunks)
+for ($i = 0; $i -lt $request.maxChunks; $i++) {
+  $target = $request.prefix + $i
+  if ($request.action -eq 'read') {
+    $ptr = [IntPtr]::Zero
+    if (-not [TablationCred]::CredRead($target, $generic, 0, [ref]$ptr)) {
+      $code = $marshal::GetLastWin32Error()
+      if ($code -eq $notFound) { break }
+      Write-Output "ERROR:$code"; exit 0
+    }
+    $cred = $marshal::PtrToStructure($ptr, [type][TablationCred+CREDENTIAL])
+    $bytes = New-Object byte[] $cred.CredentialBlobSize
+    $marshal::Copy($cred.CredentialBlob, $bytes, 0, $cred.CredentialBlobSize)
+    [TablationCred]::CredFree($ptr)
+    $blobs.Write($bytes, 0, $bytes.Length)
+    $found = $true
+  } elseif ($i -lt $chunks.Count) {
+    $cred = New-Object TablationCred+CREDENTIAL
+    $cred.Type = $generic
+    $cred.Persist = $localMachine
+    $cred.TargetName = $marshal::StringToHGlobalUni($target)
+    $cred.UserName = $marshal::StringToHGlobalUni($request.user)
+    $cred.CredentialBlob = $marshal::StringToHGlobalUni($chunks[$i])
+    $cred.CredentialBlobSize = 2 * $chunks[$i].Length
+    if (-not [TablationCred]::CredWrite([ref]$cred, 0)) {
+      Write-Output "ERROR:$($marshal::GetLastWin32Error())"; exit 0
+    }
+  } elseif (-not [TablationCred]::CredDelete($target, $generic, 0)) {
+    $code = $marshal::GetLastWin32Error()
+    if ($code -eq $notFound) { break }
+    Write-Output "ERROR:$code"; exit 0
+  }
 }
-$cred = [System.Runtime.InteropServices.Marshal]::PtrToStructure($ptr, [type][TablationCred+CREDENTIAL])
-$bytes = New-Object byte[] $cred.CredentialBlobSize
-[System.Runtime.InteropServices.Marshal]::Copy($cred.CredentialBlob, $bytes, 0, $cred.CredentialBlobSize)
-[TablationCred]::CredFree($ptr) | Out-Null
-Write-Output ("OK:" + [System.Convert]::ToBase64String($bytes))
+if ($request.action -eq 'read' -and -not $found) { Write-Output "NOTFOUND"; exit 0 }
+Write-Output ("OK:" + [System.Convert]::ToBase64String($blobs.ToArray()))
+} catch {
+  Write-Output "ERROR:script"
+}
 `;
 
-/** Reads one chunk via `CredRead`; `undefined` means "no credential at this index". */
-async function windowsCredRead(target: string): Promise<string | undefined> {
+/** Runs one request; `undefined` means "nothing stored". */
+async function windowsCredential(
+  host: string,
+  workspaceSlug: string,
+  request: { action: 'read' } | { action: 'replace'; chunks: string[] },
+): Promise<Buffer | undefined> {
+  const user = account(host, workspaceSlug);
   let stdout: string;
   try {
-    ({ stdout } = await execFileAsync('powershell.exe', [
-      '-NoProfile',
-      '-NonInteractive',
-      '-Command',
-      CRED_READ_PS_SCRIPT,
-      '-Target',
-      target,
-    ]));
+    ({ stdout } = await execFileWithInput(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-Command', CRED_PS_SCRIPT],
+      // ASCII, because Windows PowerShell reads stdin in the console code page.
+      stringifyAscii({
+        ...request,
+        user,
+        prefix: `${KEYCHAIN_SERVICE}:${user}#`,
+        maxChunks: WINDOWS_MAX_CHUNKS,
+      }),
+    ));
   } catch (err) {
-    throw new Error(`Windows Credential Manager is unavailable. ${FALLBACK_HINT}`, {
-      cause: err,
-    });
+    throw new Error(
+      `Windows Credential Manager is unavailable. ${FALLBACK_HINT}`,
+      {
+        cause: err,
+      },
+    );
   }
   const line = stdout.trim();
   if (line === 'NOTFOUND') return undefined;
@@ -334,14 +391,7 @@ async function windowsCredRead(target: string): Promise<string | undefined> {
   if (!line.startsWith('OK:')) {
     throw new Error(`Unexpected Credential Manager response. ${FALLBACK_HINT}`);
   }
-  const bytes = Buffer.from(line.slice(3), 'base64');
-  // CredWrite stores the blob as UTF-16LE, generally without a trailing NUL,
-  // but `cmdkey` has been observed to pad one on — strip it either way.
-  return bytes.toString('utf16le').replace(/\0+$/, '');
-}
-
-function isCmdkeyNotFoundError(stderr: string): boolean {
-  return /cannot find|could not be found|not found|does not exist/i.test(stderr);
+  return Buffer.from(line.slice(3), 'base64');
 }
 
 class WindowsCredentialManagerSessionStore implements SessionStore {
@@ -349,14 +399,15 @@ class WindowsCredentialManagerSessionStore implements SessionStore {
     host: string,
     workspaceSlug: string,
   ): Promise<StoredSession | undefined> {
-    const chunks: string[] = [];
-    for (let i = 0; i < WINDOWS_MAX_CHUNKS; i++) {
-      const chunk = await windowsCredRead(windowsTarget(host, workspaceSlug, i));
-      if (chunk === undefined) break;
-      chunks.push(chunk);
-    }
-    if (chunks.length === 0) return undefined;
-    return JSON.parse(chunks.join('')) as StoredSession;
+    const bytes = await windowsCredential(host, workspaceSlug, {
+      action: 'read',
+    });
+    if (!bytes) return undefined;
+    // Blobs are UTF-16LE. `cmdkey`, which earlier releases wrote with, has been
+    // observed to pad a chunk with a NUL; JSON never contains a raw one.
+    return JSON.parse(
+      bytes.toString('utf16le').replace(/\0/g, ''),
+    ) as StoredSession;
   }
 
   async set(
@@ -364,46 +415,20 @@ class WindowsCredentialManagerSessionStore implements SessionStore {
     workspaceSlug: string,
     session: StoredSession,
   ): Promise<void> {
-    // Best-effort: on a machine where nothing has ever been stored, cmdkey's
-    // "nothing to delete" error text is locale-dependent, so isCmdkeyNotFoundError
-    // can't be trusted to recognize it in every locale. Swallowing any clear()
-    // failure here is safe — a stale leftover chunk from a previous crash is a
-    // far smaller problem than a fresh `crew login` never succeeding, and a
-    // genuine Credential Manager failure still surfaces below when the write
-    // itself fails.
-    await this.clear(host, workspaceSlug).catch(() => {});
-    const payload = JSON.stringify(session);
+    // ASCII, so a chunk boundary can never split a surrogate pair.
+    const payload = stringifyAscii(session);
     const chunks: string[] = [];
     for (let i = 0; i < payload.length; i += WINDOWS_CHUNK_SIZE) {
       chunks.push(payload.slice(i, i + WINDOWS_CHUNK_SIZE));
     }
-    for (const [i, chunk] of chunks.entries()) {
-      try {
-        await execFileAsync('cmdkey', [
-          `/generic:${windowsTarget(host, workspaceSlug, i)}`,
-          `/user:${account(host, workspaceSlug)}`,
-          `/pass:${chunk}`,
-        ]);
-      } catch (err) {
-        throw new Error(`Failed to write to Windows Credential Manager. ${FALLBACK_HINT}`, {
-          cause: err,
-        });
-      }
-    }
+    await windowsCredential(host, workspaceSlug, { action: 'replace', chunks });
   }
 
   async clear(host: string, workspaceSlug: string): Promise<void> {
-    for (let i = 0; i < WINDOWS_MAX_CHUNKS; i++) {
-      try {
-        await execFileAsync('cmdkey', [`/delete:${windowsTarget(host, workspaceSlug, i)}`]);
-      } catch (err) {
-        const stderr = (err as { stderr?: string }).stderr ?? '';
-        if (isCmdkeyNotFoundError(stderr)) break;
-        throw new Error(`Failed to clear Windows Credential Manager entry. ${FALLBACK_HINT}`, {
-          cause: err,
-        });
-      }
-    }
+    await windowsCredential(host, workspaceSlug, {
+      action: 'replace',
+      chunks: [],
+    });
   }
 }
 
