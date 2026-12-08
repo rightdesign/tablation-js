@@ -15,6 +15,10 @@ bumps both package versions, pushes `main` and the annotated `vX.Y.Z` tag.
 `.github/workflows/publish.yml` publishes to npm from that tag. Do not bump
 versions or edit this file on a ticket branch.
 
+## [0.1.11] — 2026-12-08
+
+- TCLI-4592 `@tablation/client` no longer passes the API key to `cmdkey` as a command-line argument when it saves a Windows session, and reading a saved Windows session back is fixed.
+
 ## [0.1.10] — 2026-12-08
 
 - TCLI-4563 `@tablation/client` no longer passes the API key to `security` as a command-line argument when it saves a macOS session.
