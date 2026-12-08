@@ -28,7 +28,10 @@ export class LibraryTemplatesResource {
   }
 
   get(id: string): Promise<LibraryTemplate> {
-    return this.http.request<LibraryTemplate>('GET', `/library-templates/${id}`);
+    return this.http.request<LibraryTemplate>(
+      'GET',
+      `/library-templates/${id}`,
+    );
   }
 
   install(

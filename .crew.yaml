@@ -23,7 +23,10 @@ hooks:
   # whatever dist was last built by hand (TCLI-1367: the release gate failed
   # for ~45 minutes after a client type change). The build is cheap and also
   # exercises the real build the publish workflow relies on.
-  test: pnpm -r build && pnpm -r typecheck
+  #
+  # Lint runs last: it is type-aware, so it needs the client's dist too
+  # (TCLI-4593: errors sat on main because no hook ran it).
+  test: pnpm -r build && pnpm -r typecheck && pnpm -r lint:ci
 
   build: pnpm -r build
 

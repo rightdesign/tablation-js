@@ -57,7 +57,9 @@ async function postJson(
   const text = await res.text();
   // Only parse what claims to be JSON: a wrong-host URL answers with the SPA's
   // HTML (e.g. a 405), and callers want `POST ... -> <status>`, not a parse error.
-  const isJson = (res.headers.get('content-type') ?? '').includes('application/json');
+  const isJson = (res.headers.get('content-type') ?? '').includes(
+    'application/json',
+  );
   const json: unknown = text && isJson ? JSON.parse(text) : undefined;
   return { status: res.status, json };
 }

@@ -63,7 +63,9 @@ async function installSubcommand(argv: string[]): Promise<void> {
     applyTheme: values["no-theme"] ? false : undefined,
   });
 
-  console.log(`\nCreated project "${result.project.name}" (${result.project.slug}).`);
+  console.log(
+    `\nCreated project "${result.project.name}" (${result.project.slug}).`,
+  );
   printApplySummary(result.summary);
 
   const origin = ctx.baseUrl.replace(/\/api$/, "");

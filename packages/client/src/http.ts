@@ -126,7 +126,10 @@ async function toApiError(
   } catch {
     parsed = false;
   }
-  const firstLine = text.split('\n').find((l) => l.trim())?.trim();
+  const firstLine = text
+    .split('\n')
+    .find((l) => l.trim())
+    ?.trim();
   const message =
     (parsed ? extractErrorMessage(json) : firstLine) ?? res.statusText;
   return new TablationApiError(

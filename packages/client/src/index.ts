@@ -21,11 +21,7 @@ export type {
 } from './library-templates';
 export { getSessionStore, hostFromUrl } from './session';
 export type { SessionStore, StoredSession } from './session';
-export {
-  getLastLogin,
-  setLastLogin,
-  clearLastLogin,
-} from './config-dir';
+export { getLastLogin, setLastLogin, clearLastLogin } from './config-dir';
 export {
   loginWithDeviceCode,
   authorizeDevice,

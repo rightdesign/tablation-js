@@ -12,8 +12,7 @@ function execFileWithInput(
   return new Promise((resolve, reject) => {
     const child = execFile(file, args, (err, stdout, stderr) => {
       if (err) {
-        (err as NodeJS.ErrnoException & { stderr?: string }).stderr = stderr;
-        reject(err);
+        reject(Object.assign(err as Error, { stderr }));
       } else {
         resolve({ stdout, stderr });
       }
@@ -195,7 +194,9 @@ class LinuxSecretToolSessionStore implements SessionStore {
     } catch (err) {
       const stderr = (err as { stderr?: string }).stderr ?? '';
       if (isHeadlessSecretServiceError(stderr)) {
-        throw new Error(`No Secret Service is available (libsecret). ${FALLBACK_HINT}`);
+        throw new Error(
+          `No Secret Service is available (libsecret). ${FALLBACK_HINT}`,
+        );
       }
       return undefined;
     }
@@ -223,7 +224,9 @@ class LinuxSecretToolSessionStore implements SessionStore {
     } catch (err) {
       const stderr = (err as { stderr?: string }).stderr ?? '';
       if (isHeadlessSecretServiceError(stderr)) {
-        throw new Error(`No Secret Service is available (libsecret). ${FALLBACK_HINT}`);
+        throw new Error(
+          `No Secret Service is available (libsecret). ${FALLBACK_HINT}`,
+        );
       }
       throw err;
     }
@@ -241,7 +244,9 @@ class LinuxSecretToolSessionStore implements SessionStore {
     } catch (err) {
       const stderr = (err as { stderr?: string }).stderr ?? '';
       if (isHeadlessSecretServiceError(stderr)) {
-        throw new Error(`No Secret Service is available (libsecret). ${FALLBACK_HINT}`);
+        throw new Error(
+          `No Secret Service is available (libsecret). ${FALLBACK_HINT}`,
+        );
       }
       // secret-tool clear exits non-zero when there's nothing to clear too.
     }
@@ -440,7 +445,8 @@ class WindowsCredentialManagerSessionStore implements SessionStore {
 export function getSessionStore(): SessionStore {
   if (process.platform === 'darwin') return new DarwinKeychainSessionStore();
   if (process.platform === 'linux') return new LinuxSecretToolSessionStore();
-  if (process.platform === 'win32') return new WindowsCredentialManagerSessionStore();
+  if (process.platform === 'win32')
+    return new WindowsCredentialManagerSessionStore();
   throw new Error(
     `No session store is implemented for this platform (${process.platform}) yet. ${FALLBACK_HINT}`,
   );
