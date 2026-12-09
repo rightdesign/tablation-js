@@ -15,6 +15,10 @@ bumps both package versions, pushes `main` and the annotated `vX.Y.Z` tag.
 `.github/workflows/publish.yml` publishes to npm from that tag. Do not bump
 versions or edit this file on a ticket branch.
 
+## [0.1.13] — 2026-12-09
+
+- TCLI-4688 No user-visible change: the repository now pins Node 24.24.0 in .nvmrc and the publish workflow uses it.
+
 ## [0.1.12] — 2026-12-08
 
 - TCLI-4593 No user-visible change: fixed lint errors in `@tablation/client` and the CLI, and the release checks now run lint.

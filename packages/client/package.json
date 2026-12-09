@@ -1,6 +1,6 @@
 {
   "name": "@tablation/client",
-  "version": "0.1.12",
+  "version": "0.1.13",
   "description": "Typed TypeScript client for the Tablation API",
   "license": "MIT",
   "publishConfig": {
