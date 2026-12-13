@@ -17,6 +17,11 @@ function execFileWithInput(
         resolve({ stdout, stderr });
       }
     });
+    // A command that exits without reading its input (a missing keyring, a
+    // refused write) closes the pipe, and the write then fails with EPIPE.
+    // With no listener that is an uncaught 'error' event that kills the whole
+    // process; the command's own exit code, reported above, is the real result.
+    child.stdin?.on('error', () => {});
     child.stdin?.end(input);
   });
 }
